@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdtempSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { check, checkMessage, gitContext, reflow } from "./index.ts"
@@ -42,11 +42,11 @@ test("gitContext: works in a repo with no commits", async () => {
   assert.match(context, /--- a\nhi/)
 })
 
-test("check: returns problems and a file holding the final message", async () => {
+test("check: returns problems and the reflowed message", async () => {
   const bad = await check({ message: "x".repeat(80), noType: true })
   assert.equal(bad.ok, false)
-  assert.equal(readFileSync(bad.file, "utf8"), bad.message)
+  assert.equal(bad.message, "x".repeat(80) + "\n")
 
   const good = await check({ message: "feat: add x" })
-  assert.deepEqual(good, { ...good, ok: true, problems: [], message: "feat: add x\n" })
+  assert.deepEqual(good, { ok: true, problems: [], message: "feat: add x\n" })
 })

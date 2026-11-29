@@ -114,12 +114,13 @@ For project-only use, put the local path in that project's `opencode.jsonc` inst
 
 ## commit
 
-Adds the **commit** skill and two helper tools:
+Adds the **commit** skill and tools that bind your approval to the proposed files and message:
 
 | Tool | Purpose |
 | --- | --- |
 | `commit.context` | Read the branch, recent commit subjects, working-tree changes, untracked files, and possible-secret-file warnings. |
-| `commit.check` | Reflow and validate a commit message, then write it to a temporary file for `git commit -F`. |
+| `commit.check` | Reflow and validate a draft commit message. |
+| `commit.prepare` | Capture the proposed Git content and exact messages without touching the real index or publishing preview blobs to the repository's object store. |
 
 In a Git repository, ask OpenCode:
 
@@ -127,7 +128,15 @@ In a Git repository, ask OpenCode:
 Use the commit skill to commit my changes.
 ```
 
-The skill considers all uncommitted changes by default, proposes separate commits for unrelated changes, and asks you to approve the exact message **before staging or committing**. You can name a subset of files or explicitly request an amend. It does not push.
+The skill considers all uncommitted changes by default, proposes separate commits for unrelated changes, and asks you to approve the selected files and exact messages **before staging or committing**. Partial and split previews list changes they leave out. You can name a subset of files or explicitly request an amend. If the proposed content or `HEAD` changes, preview it again. Git hooks still run, and the skill never pushes.
+
+Previewing runs the repository’s Git clean filters. A filter such as Git LFS may still write to its own storage.
+
+The apply command requires Node.js 22.18 or later. To also require OpenCode's shell confirmation, add this rule to your `opencode.jsonc` `permissions` array and choose **Allow once** for each approved proposal:
+
+```json
+{ "action": "shell", "resource": "*node */commit/apply.ts*", "effect": "ask" }
+```
 
 Messages use conventional-commit-style subjects, a 72-character subject limit, and body wrapping at 70 characters. See the [skill](commit/SKILL.md) and [message format](commit/references/message-format.md) for the full workflow.
 

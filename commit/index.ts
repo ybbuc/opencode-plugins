@@ -3,19 +3,45 @@
 // Owns the commit skill (SKILL.md) and exposes its deterministic steps as typed
 // tools:
 //   tools.commit.context -> gitContext(): read-only working-tree context
-//   tools.commit.check   -> reflow() then checkMessage(), plus a file for `git commit -F`
+//   tools.commit.check   -> reflow() then checkMessage(), for drafting
+//   tools.commit.prepare -> prepareCommit(): bind the preview to Git content
 //
 // The judgment (what to commit, how to split, the message itself) stays in the
 // skill, which setup() registers from the SKILL.md beside this file.
 
-import { execFile } from "node:child_process"
-import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { readFile, stat } from "node:fs/promises"
 import path from "node:path"
-import { promisify } from "node:util"
 import type { Plugin, Skill } from "@opencode/plugin"
-
-const run = promisify(execFile)
+import {
+  assertFileOrTrackedDeletion,
+  assertNotInProgress,
+  changedPaths,
+  changedPathsBetween,
+  commitParents,
+  createTempIndex,
+  createTempStore,
+  diffStatBetween,
+  emptyTree,
+  git,
+  headState,
+  indexEntries,
+  nameStatusBetween,
+  openRepo,
+  stage,
+  treeOf,
+  validatePath,
+  worktreeSnapshotToken,
+  writeTree,
+} from "./git.ts"
+import {
+  PROPOSAL_TTL_MS,
+  newProposalId,
+  supersede,
+  sweepExpired,
+  writeProposal,
+  type Proposal,
+  type ProposalGroup,
+} from "./proposal.ts"
 
 const SUBJECT_LIMIT = 72
 const TYPES = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"]
@@ -125,48 +151,50 @@ export async function gitContext({
   cwd,
   signal,
 }: { amend?: boolean; cwd?: string; signal?: AbortSignal } = {}): Promise<string> {
-  const gitIn = async (dir: string | undefined, ...args: string[]) =>
-    (await run("git", ["--no-pager", ...args], { cwd: dir, signal, maxBuffer: 64 * 1024 * 1024 })).stdout
+  const gitIn = (dir: string | undefined, ...args: string[]) =>
+    git(dir ?? process.cwd(), ["--no-pager", ...args], { readOnly: true, signal })
   const attempt = (promise: Promise<string>) => promise.catch(() => undefined)
 
   if (!(await attempt(gitIn(cwd, "rev-parse", "--is-inside-work-tree")))) {
     throw new Error("not inside a git working tree")
   }
-  const root = (await gitIn(cwd, "rev-parse", "--show-toplevel")).trim()
-  const git = (...args: string[]) => gitIn(root, ...args)
+  const worktree = await openRepo(cwd ?? process.cwd())
+  const { root } = worktree
+  const snapshot = await worktreeSnapshotToken(worktree)
+  const repo = (...args: string[]) => gitIn(root, ...args)
 
-  const branch = (await attempt(git("symbolic-ref", "--short", "-q", "HEAD")))?.trim() || "(detached HEAD)"
-  const emptyTree = async () => (await git("hash-object", "-t", "tree", "/dev/null")).trim()
-  const hasHead = (await attempt(git("rev-parse", "-q", "--verify", "HEAD"))) !== undefined
+  const branch = (await attempt(repo("symbolic-ref", "--short", "-q", "HEAD")))?.trim() || "(detached HEAD)"
+  const empty = async () => (await repo("hash-object", "-t", "tree", "/dev/null")).trim()
+  const hasHead = (await attempt(repo("rev-parse", "-q", "--verify", "HEAD"))) !== undefined
 
   let base = "HEAD"
   let baseLabel = "HEAD"
   if (!hasHead) {
-    base = await emptyTree()
+    base = await empty()
     baseLabel = "empty tree (no commits yet)"
   } else if (amend) {
-    base = (await attempt(git("rev-parse", "-q", "--verify", "HEAD~1")))?.trim() || (await emptyTree())
+    base = (await attempt(repo("rev-parse", "-q", "--verify", "HEAD~1")))?.trim() || (await empty())
     baseLabel = "HEAD~1 (amending HEAD)"
   }
 
   const sections: string[] = [`== Repo root ==\n${root}`, `== Branch ==\n${branch}`]
-  const log = await attempt(git("log", "-10", "--pretty=format:%h %s"))
+  const log = await attempt(repo("log", "-10", "--pretty=format:%h %s"))
   sections.push(`== Recent commit subjects (style reference) ==\n${log?.trim() || "(no commits yet)"}`)
   if (amend && hasHead) {
-    sections.push(`== Commit being amended ==\n${(await git("log", "-1", "--pretty=format:%h %s%n%n%b")).trimEnd()}`)
+    sections.push(`== Commit being amended ==\n${(await repo("log", "-1", "--pretty=format:%h %s%n%n%b")).trimEnd()}`)
   }
-  sections.push(`== Working tree status ==\n${(await git("status", "--short")).trimEnd()}`)
+  sections.push(`== Working tree status ==\n${(await repo("status", "--short")).trimEnd()}`)
 
-  const untracked = (await git("ls-files", "--others", "--exclude-standard")).split("\n").filter(Boolean)
-  const changedFiles = (await git("diff", base, "--name-only")).split("\n").filter(Boolean)
+  const untracked = (await repo("ls-files", "--others", "--exclude-standard")).split("\n").filter(Boolean)
+  const changedFiles = (await repo("diff", base, "--name-only")).split("\n").filter(Boolean)
   const possibleSecretFiles = [...changedFiles, ...untracked].filter((name) => SECRET_FILE.test(name))
   if (possibleSecretFiles.length > 0) {
     sections.push(`== WARNING: possible secret files — confirm before committing ==\n${possibleSecretFiles.join("\n")}`)
   }
 
-  sections.push(`== Changes vs ${baseLabel} (summary) ==\n${(await git("diff", base, "--stat")).trimEnd()}`)
+  sections.push(`== Changes vs ${baseLabel} (summary) ==\n${(await repo("diff", base, "--stat")).trimEnd()}`)
 
-  let diff = (await git("diff", base)).trimEnd()
+  let diff = (await repo("diff", base)).trimEnd()
   if (diff.length > MAX_DIFF_CHARS) {
     diff =
       `NOTE: diff is ${diff.length} chars; truncated to ${MAX_DIFF_CHARS} chars. See the summary above for every file.\n` +
@@ -191,14 +219,19 @@ export async function gitContext({
   }
   sections.push(`== Untracked files ==\n${previews.join("\n")}`)
 
+  if (await worktreeSnapshotToken(worktree) !== snapshot) {
+    throw new Error("the working tree or HEAD changed while collecting context; collect context again")
+  }
+  sections.push(`== Snapshot ==\n${snapshot}`)
+
   return sections.join("\n\n") + "\n"
 }
 
 /**
- * Reflow and validate a draft message, then write it to a fresh temp file for
- * `git commit -F`. Each call gets its own file, so split commits never collide.
+ * Reflow and validate a draft message.
+ * Kept for message-only drafting; prepare() validates the messages it binds.
  */
-export async function check({
+export function check({
   message,
   noType = false,
 }: {
@@ -207,10 +240,286 @@ export async function check({
 }) {
   const formattedMessage = reflow(message)
   const problems = checkMessage(formattedMessage, { noType })
-  // ponytail: temp file left for `git commit -F`; $TMPDIR cleanup handles it.
-  const file = path.join(await mkdtemp(path.join(os.tmpdir(), "commit-msg-")), "MSG")
-  await writeFile(file, formattedMessage)
-  return { ok: problems.length === 0, problems, message: formattedMessage, file }
+  return { ok: problems.length === 0, problems, message: formattedMessage }
+}
+
+export interface PrepareGroupInput {
+  message?: string
+  paths?: string[]
+  force?: string[]
+}
+
+export interface PrepareInput {
+  message?: string
+  noType?: boolean
+  amend?: boolean
+  messageOnly?: boolean
+  force?: string[]
+  groups?: PrepareGroupInput[]
+  snapshot: string
+  cwd?: string
+  session?: string
+}
+
+export interface PrepareGroupResult {
+  number: number
+  mode: "all" | "paths"
+  paths: string[]
+  message: string
+  tree: string
+  changed: string[]
+  stat: string
+  nameStatus: string
+}
+
+export interface PrepareResult {
+  ok: boolean
+  problems?: string[]
+  id?: string
+  worktree?: string
+  ref?: string | null
+  detached?: boolean
+  head?: string | null
+  unborn?: boolean
+  amend?: boolean
+  scope?: Proposal["scope"]
+  message?: string | null
+  expiresAt?: string
+  applyCommand?: string
+  groups?: PrepareGroupResult[]
+  possibleSecretFiles?: string[]
+  remainingPaths?: string[]
+}
+
+interface Spec {
+  mode: "all" | "paths"
+  message: string
+  paths: string[]
+  force: string[]
+}
+
+function dedupe(values: string[]): string[] {
+  return [...new Set(values)]
+}
+
+function applyPath(): string {
+  return path.join(import.meta.dirname, "apply.ts")
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+/**
+ * Bind a commit preview to the exact worktree, ref, HEAD, messages, and file
+ * content it was built from. Read-only for the real index: staging happens in a
+ * temporary index, and the result is a private, expiring, single-use proposal.
+ */
+export async function prepareCommit(input: PrepareInput): Promise<PrepareResult> {
+  const amend = input.amend === true
+  const messageOnly = input.messageOnly === true
+  const groupsInput = input.groups ?? []
+  const noType = input.noType === true
+
+  if (messageOnly && !amend) throw new Error("messageOnly is only valid with amend")
+  if (messageOnly && groupsInput.length > 0) throw new Error("messageOnly cannot be combined with groups")
+  if (messageOnly && input.force && input.force.length > 0) throw new Error("messageOnly cannot force ignored paths")
+  if (amend && groupsInput.length > 1) throw new Error("amend takes a single group")
+  if (groupsInput.length > 0 && input.force && input.force.length > 0) {
+    throw new Error("put force paths on the group, not the top level")
+  }
+
+  const rawMessages =
+    groupsInput.length > 0
+      ? groupsInput.map((group) => group.message ?? (groupsInput.length === 1 ? input.message ?? "" : ""))
+      : [input.message ?? ""]
+  const messages = rawMessages.map((message) => reflow(message))
+  const problems: string[] = []
+  messages.forEach((message, index) => {
+    for (const problem of checkMessage(message, { noType })) {
+      problems.push(groupsInput.length > 1 ? `group ${index + 1}: ${problem}` : problem)
+    }
+  })
+  if (problems.length > 0) return { ok: false, problems }
+
+  const repo = await openRepo(input.cwd ?? process.cwd())
+  await assertNotInProgress(repo.root)
+  if (!input.snapshot) throw new Error("missing snapshot from commit.context; collect context again")
+  const snapshot = await worktreeSnapshotToken(repo)
+  if (snapshot !== input.snapshot) {
+    throw new Error("the working tree or HEAD changed since commit.context; collect context again")
+  }
+  const head = await headState(repo.root)
+  if (amend && !head.oid) throw new Error("cannot amend: the branch has no commits yet")
+  const baseTree = head.oid ? await treeOf(repo.root, head.oid) : await emptyTree(repo.root)
+
+  let specs: Spec[] = []
+  if (!messageOnly) {
+    if (groupsInput.length === 0) {
+      const force = dedupe((input.force ?? []).map(validatePath))
+      specs = [{ mode: "all", message: messages[0] ?? "", paths: [], force }]
+    } else {
+      specs = groupsInput.map((group, index) => {
+        const paths = dedupe((group.paths ?? []).map(validatePath))
+        const force = dedupe((group.force ?? []).map(validatePath))
+        if (paths.length === 0 && force.length === 0) throw new Error(`group ${index + 1} has no paths`)
+        return { mode: "paths", message: messages[index] ?? "", paths, force }
+      })
+      const seen = new Set<string>()
+      for (const spec of specs) {
+        for (const file of [...spec.paths, ...spec.force]) {
+          if (seen.has(file)) throw new Error(`path appears in more than one group: ${file}`)
+          seen.add(file)
+        }
+      }
+    }
+
+    for (const spec of specs) {
+      for (const file of [...spec.paths, ...spec.force]) {
+        await assertFileOrTrackedDeletion(repo.root, repo.index, file)
+      }
+    }
+  }
+
+  const partial = specs.some((spec) => spec.mode === "paths")
+  const groups: ProposalGroup[] = []
+  let previousTree = baseTree
+  let possibleSecretFiles: string[] = []
+  let remainingPaths: string[] = []
+  const store = await createTempStore(repo)
+  try {
+    if (messageOnly) {
+      const temp = await createTempIndex(repo.root, repo.index)
+      try {
+        const tree = await writeTree(repo.root, temp.indexPath, store.env)
+        if (tree !== baseTree) throw new Error("message-only amend requires no staged changes")
+      } finally {
+        await temp.cleanup()
+      }
+    } else if (partial) {
+      const first = specs[0]
+      const allowed = new Set([...(first?.paths ?? []), ...(first?.force ?? [])])
+      const staged = await changedPaths(repo.root, repo.index, baseTree)
+      const outside = staged.filter((file) => !allowed.has(file))
+      if (outside.length > 0) {
+        throw new Error(
+          `the index already has staged changes outside the first group:\n${outside.join("\n")}\n` +
+            "Commit or unstage them first; this proposal never rewrites the real index.",
+        )
+      }
+    }
+
+    if (!messageOnly) {
+      const temp = await createTempIndex(repo.root, repo.index)
+      try {
+        for (const [index, spec] of specs.entries()) {
+          await stage(
+            repo.root,
+            temp.indexPath,
+            {
+              all: spec.mode === "all",
+              paths: spec.paths,
+              force: spec.force,
+            },
+            store.env,
+          )
+          const tree = await writeTree(repo.root, temp.indexPath, store.env)
+          if (tree === previousTree && !amend) throw new Error(`group ${index + 1} has no changes`)
+          const files = [...spec.paths, ...spec.force]
+          const changed = await changedPathsBetween(repo.root, previousTree, tree, store.env)
+          const outside = spec.mode === "paths" ? changed.filter((file) => !files.includes(file)) : []
+          if (outside.length > 0) {
+            throw new Error(`group ${index + 1} would also change unselected paths:\n${outside.join("\n")}`)
+          }
+          groups.push({
+            number: index + 1,
+            mode: spec.mode,
+            message: spec.message,
+            paths: spec.paths,
+            force: spec.force,
+            entries: spec.mode === "paths" ? await indexEntries(repo.root, temp.indexPath, files) : null,
+            tree,
+            changed,
+            stat: await diffStatBetween(repo.root, previousTree, tree, store.env),
+            nameStatus: await nameStatusBetween(repo.root, previousTree, tree, store.env),
+          })
+          previousTree = tree
+        }
+      } finally {
+        await temp.cleanup()
+      }
+      possibleSecretFiles = [...new Set(groups.flatMap((group) => group.changed))].filter((name) =>
+        SECRET_FILE.test(name),
+      )
+    }
+
+    const allIndex = await createTempIndex(repo.root, repo.index)
+    try {
+      await stage(repo.root, allIndex.indexPath, { all: true }, store.env)
+      const allTree = await writeTree(repo.root, allIndex.indexPath, store.env)
+      const allChanged = await changedPathsBetween(repo.root, baseTree, allTree, store.env)
+      const committed = new Set(groups.flatMap((group) => group.changed))
+      remainingPaths = allChanged.filter((file) => !committed.has(file))
+    } finally {
+      await allIndex.cleanup()
+    }
+  } finally {
+    await store.cleanup()
+  }
+
+  if (await worktreeSnapshotToken(repo) !== snapshot) {
+    throw new Error("the working tree or HEAD changed while preparing the preview; collect context again")
+  }
+  const id = newProposalId()
+  const now = Date.now()
+  const proposal: Proposal = {
+    version: 1,
+    id,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + PROPOSAL_TTL_MS).toISOString(),
+    session: input.session ?? "local",
+    worktree: repo.root,
+    ref: head,
+    amend,
+    amendParents: amend && head.oid ? await commitParents(repo.root, head.oid) : null,
+    scope: messageOnly ? "message-only" : partial ? "partial" : "all",
+    baseTree,
+    message: messageOnly ? messages[0] ?? "" : null,
+    groups,
+    possibleSecretFiles,
+  }
+
+  await sweepExpired()
+  await writeProposal(proposal)
+  await supersede(proposal.session, proposal.worktree, id)
+
+  const command = ["node", shellQuote(applyPath()), id].join(" ")
+  return {
+    ok: true,
+    id,
+    worktree: proposal.worktree,
+    ref: proposal.ref.symref,
+    detached: proposal.ref.symref === null,
+    head: proposal.ref.oid,
+    unborn: proposal.ref.oid === null,
+    amend,
+    scope: proposal.scope,
+    message: proposal.message,
+    expiresAt: proposal.expiresAt,
+    applyCommand: command,
+    groups: groups.map((group) => ({
+      number: group.number,
+      mode: group.mode,
+      paths: group.paths,
+      message: group.message,
+      tree: group.tree,
+      changed: group.changed,
+      stat: group.stat,
+      nameStatus: group.nameStatus,
+    })),
+    possibleSecretFiles,
+    remainingPaths,
+  }
 }
 
 // Split "---\nname: ...\ndescription: ...\n---\nbody" into fields + body.
@@ -265,7 +574,7 @@ const plugin = {
       editor.add({
         name: "check",
         description:
-          "Reflow and validate a commit message. Returns { ok, problems, message, file }; once ok, print `message` and get approval, then commit with `git commit -F <file>`.",
+          "Reflow and validate a draft commit message. Returns { ok, problems, message }. Use prepare to bind an approved message and files.",
         input: {
           type: "object",
           properties: {
@@ -278,6 +587,49 @@ const plugin = {
         options: { namespace: "commit" },
         execute: async (input) => ({
           content: JSON.stringify(await check(input as Parameters<typeof check>[0]), null, 2),
+        }),
+      })
+
+      editor.add({
+        name: "prepare",
+        description:
+          "Prepare a commit preview without touching the real index. Returns the proposal ID, groups with exact messages at groups[].message, remainingPaths, possibleSecretFiles, and applyCommand. Only a message-only amend uses the top-level message. Apply after user approval.",
+        input: {
+          type: "object",
+          properties: {
+            message: { type: "string" },
+            noType: { type: "boolean" },
+            amend: { type: "boolean" },
+            messageOnly: { type: "boolean" },
+            force: { type: "array", items: { type: "string" } },
+            snapshot: { type: "string" },
+            groups: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  message: { type: "string" },
+                  paths: { type: "array", items: { type: "string" } },
+                  force: { type: "array", items: { type: "string" } },
+                },
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["snapshot"],
+          additionalProperties: false,
+        },
+        options: { namespace: "commit" },
+        execute: async (input, context) => ({
+          content: JSON.stringify(
+            await prepareCommit({
+              ...(input as PrepareInput),
+              cwd,
+              session: context.sessionID as string,
+            }),
+            null,
+            2,
+          ),
         }),
       })
     })
