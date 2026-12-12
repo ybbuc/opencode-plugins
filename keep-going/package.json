@@ -12,7 +12,7 @@
   "scripts": {
     "build:dist": "vite build",
     "watch": "vite build --watch",
-    "test": "node --test *.test.ts",
+    "test": "node --test *.test.ts rune.test.js",
     "typecheck": "tsc"
   },
   "devDependencies": {

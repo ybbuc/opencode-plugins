@@ -1,0 +1,5 @@
+id = "quota"
+name = "Quota"
+version = "0.1.0"
+contract = "1.15"
+description = "The selected model's provider usage, reset countdowns and projections, above the composer"

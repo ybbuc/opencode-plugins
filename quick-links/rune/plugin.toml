@@ -1,0 +1,5 @@
+id = "quick-links"
+name = "Quick links"
+version = "0.1.0"
+contract = "1.15"
+description = "Search the conversation's HTTP(S) links and open one, newest first"

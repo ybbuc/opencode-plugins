@@ -15,7 +15,7 @@
   "scripts": {
     "build:dist": "vite build",
     "watch": "vite build --watch",
-    "test": "node --test peak.test.ts",
+    "test": "node --test peak.test.ts rune.test.js",
     "typecheck": "tsc"
   },
   "devDependencies": {

@@ -112,6 +112,19 @@ Cloning downloads the collection, but only configured plugins are enabled. Each 
 
 For project-only use, put the local path in that project's `opencode.jsonc` instead. For desktop use across windows, use the global configuration shown above.
 
+### OpenCode (Rune)
+
+Rune loads native plugins separately from the terminal and Electron entries. From a checkout of this repository, copy the native folder for each plugin you want to enable. For example, on macOS:
+
+```sh
+id=peak
+target="$HOME/Library/Application Support/rune-opencode/plugins/$id"
+mkdir -p "$target"
+cp -R "$id/rune/." "$target/"
+```
+
+Native folders are available for [Peak](peak/rune), [Quota](quota/rune), [Quick Links](quick-links/rune), and [Keep Going](keep-going/rune). On Windows the data folder is `%APPDATA%\rune-opencode`; on Linux it follows XDG. Approve the plugin when Rune asks. Updates to the copied files require approval again. For a one-off launch, use `opencode-desktop --plugin-dir peak/rune`.
+
 ## commit
 
 Adds the **commit** skill and tools that bind your approval to the proposed files and message:
@@ -212,6 +225,8 @@ Weekends are off-peak for both. The indicator refreshes every minute and stays h
 
 The schedules are [hard-coded](peak/peak.ts), not fetched live. Check [Ollama pricing](https://ollama.com/pricing) and [OpenCode Go](https://opencode.ai/v2/docs/console/go/) when pricing policies change.
 
+In Rune, the [native plugin](#opencode-rune) also shows the pricing phase and countdown above the composer.
+
 ## quota
 
 Shows usage for the **currently selected provider** in the terminal prompt footer and a desktop composer pill. Percentages show **usage consumed**, not remaining allowance. Illustrative output:
@@ -238,11 +253,11 @@ Usage refreshes on load and every **minute**. Claude backs off for the response'
 
 If nothing appears, check the selected provider, its connection, and whether the account exposes the relevant quota. Claude Agent is the exception: an expired or revoked Claude Code login shows `Logged out` rather than a blank footer. Unlimited Copilot premium quotas are not displayed. Failed refreshes keep the last successful reading, so the display can be stale. Provider usage endpoints, including GitHub's internal, ChatGPT's backend, and Claude's undocumented OAuth APIs, can change independently of this plugin.
 
-> **Desktop compatibility:** `peak` and `quota` use OpenCode's experimental GUI plugin API, which can change between releases.
+In Rune, also enable the [OpenCode server part](#installation) for Quota on each server whose credential-backed usage you want to display. The server uses its own provider connections and sends usage readings to the pill. The Rune pill shows current usage and reset countdowns. Click it to see projections and exact reset times. OpenCode Go limits come from Rune's existing usage endpoint.
 
 ## quick-links
 
-In the terminal or desktop app, run `/links` or choose **Open session links** from the command palette. Type to filter the list, then press Enter to open the selected link in your default browser.
+Run `/links` or choose **Open session links** from the command palette. Type to filter the list, then press Enter to open the selected link in your default browser. In Rune, install the [native plugin](#opencode-rune) first and use **Settings › Shortcuts** to assign a keybind.
 
 Quick Links lists HTTP and HTTPS links from user and assistant messages, not tool output. Each destination appears once, newest first. Markdown links show their labels alongside the URL, with inline-code markers removed from labels like `rmcp`. Bare links show only the URL.
 
@@ -261,7 +276,9 @@ Adapted from [vimtor's opencode-quick-links](https://github.com/vimtor/opencode-
 
 ## keep-going
 
-In the terminal or desktop app, press Enter with the session prompt focused and empty to continue with the same agent and model. The plugin leaves Enter alone when the prompt contains text or is in shell mode. In the desktop app, add text before submitting an attachment-only prompt; Keep Going checks only for text.
+In the terminal or Electron app, press Enter with the session prompt focused and empty to continue with the same agent and model. The plugin leaves Enter alone when the prompt contains text or is in shell mode. In Electron, add text before submitting an attachment-only prompt; Keep Going checks only for text.
+
+In Rune, use `/keep-going` or choose **Keep going** from the command palette. In the plugin settings, change **Continue message** or **Send as a hidden message**. **Enter to continue** is off by default because Rune cannot distinguish an attachment-only draft from an empty one. To start with it on, set `plugin_options["keep-going"].enter = true` in Rune's `opencode.json`; a choice made in the settings still wins.
 
 By default, the plugin sends `Continue.` without showing it in the conversation. To send a visible `Proceed.` instead, replace the Keep Going entry in your `plugins` array with:
 

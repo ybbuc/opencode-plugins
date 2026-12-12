@@ -1,0 +1,35 @@
+id = "keep-going"
+name = "Keep going"
+version = "0.1.0"
+contract = "1.15"
+description = "Continue the routed session with the same agent and model; /keep-going always works, and Enter on an empty prompt is opt-in"
+
+[[stores]]
+name = "enter"
+
+[[stores]]
+name = "hidden"
+
+[[stores]]
+name = "message"
+
+[[settings_search]]
+id = "enter"
+page = "plugins"
+title = "Enter to continue"
+description = "Opt in to Enter on an empty prompt; Rune cannot see composer attachments"
+keywords = "keep going enter continue prompt opt in"
+
+[[settings_search]]
+id = "hidden"
+page = "plugins"
+title = "Send as a hidden message"
+description = "Send the continue message as a hidden prompt instead of a visible user message"
+keywords = "hidden synthetic visible show continue"
+
+[[settings_search]]
+id = "message"
+page = "plugins"
+title = "Continue message"
+description = "The text sent by Enter or /keep-going"
+keywords = "message text continue proceed"

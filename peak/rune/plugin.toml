@@ -1,0 +1,5 @@
+id = "peak"
+name = "Peak pricing"
+version = "0.1.0"
+contract = "1.5"
+description = "The selected model's peak or off-peak pricing phase and the time until the next one, above the composer"
