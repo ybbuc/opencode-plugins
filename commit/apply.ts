@@ -2,7 +2,7 @@
 //
 // Usage: node <plugin dir>/apply.ts <proposal id> [<group numbers>...]
 //
-// Takes a previewed, unexpired, single-use proposal for the current worktree,
+// Takes a previewed, single-use proposal for the current worktree,
 // re-verifies the ref, HEAD, and staged content, then commits the selected
 // groups in preview order. It never pushes, never skips hooks, and never rolls
 // the index back.
@@ -285,7 +285,7 @@ async function run(argv: string[]): Promise<void> {
 
   const groups = selectGroups(proposal, selectors)
 
-  // A proposal for this worktree is spent before freshness checks, so a stale
+  // A proposal for this worktree is spent before revalidation, so a stale
   // failure cannot be retried after editing files back.
   await consumeProposal(id)
 

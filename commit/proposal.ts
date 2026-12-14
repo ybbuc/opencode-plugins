@@ -1,5 +1,6 @@
-// Private, expiring, single-use proposals binding an approved commit preview
-// to the Git content it was built from.
+// Private, single-use proposals binding an approved commit preview to the Git
+// content it was built from. Apply revalidates that content, so age alone never
+// invalidates a proposal; the retention period only sweeps abandoned files.
 
 import { randomBytes } from "node:crypto"
 import { chmod, lstat, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises"
@@ -7,7 +8,7 @@ import os from "node:os"
 import path from "node:path"
 import type { HeadState } from "./git.ts"
 
-export const PROPOSAL_TTL_MS = 30 * 60 * 1000
+export const PROPOSAL_RETENTION_MS = 24 * 60 * 60 * 1000
 const ID_PATTERN = /^[0-9a-f]{24}$/
 
 export interface ProposalGroup {
@@ -27,7 +28,6 @@ export interface Proposal {
   version: 1
   id: string
   createdAt: string
-  expiresAt: string
   session: string
   worktree: string
   ref: HeadState
@@ -85,24 +85,25 @@ async function drop(id: string): Promise<void> {
   await rm(messagePath(id), { force: true })
 }
 
-export async function sweepExpired(): Promise<void> {
+export async function sweepAbandoned(): Promise<void> {
   const dir = home()
   if (!(await checkHome(dir))) return
   const names = await readdir(dir).catch(() => [] as string[])
-  const now = Date.now()
+  const cutoff = Date.now() - PROPOSAL_RETENTION_MS
   for (const name of names) {
     if (name.endsWith(".msg")) {
       const file = path.join(dir, name)
       const info = await stat(file).catch(() => undefined)
-      if (info && now - info.mtimeMs > PROPOSAL_TTL_MS) await rm(file, { force: true })
+      if (info && info.mtimeMs < cutoff) await rm(file, { force: true })
       continue
     }
     if (!name.endsWith(".json")) continue
     const file = path.join(dir, name)
     const proposal = await readProposalFile(file)
-    if (!proposal || Date.parse(proposal.expiresAt) <= now) {
+    // Message files are only written after consumption, so the .msg branch above
+    // cleans them up; removing one here could delete an in-flight apply's message.
+    if (!proposal || !(Date.parse(proposal.createdAt) >= cutoff)) {
       await unlink(file).catch(() => undefined)
-      if (proposal) await rm(messagePath(proposal.id), { force: true })
     }
   }
 }
@@ -110,7 +111,9 @@ export async function sweepExpired(): Promise<void> {
 async function readProposalFile(file: string): Promise<Proposal | undefined> {
   try {
     const parsed = JSON.parse(await readFile(file, "utf8")) as Proposal
-    return parsed?.version === 1 && typeof parsed.id === "string" ? parsed : undefined
+    return parsed?.version === 1 && typeof parsed.id === "string" && ID_PATTERN.test(parsed.id)
+      ? parsed
+      : undefined
   } catch {
     return undefined
   }
@@ -140,16 +143,19 @@ export async function loadProposal(id: string): Promise<Proposal> {
   if (!(await checkHome(home()))) throw new Error(`proposal ${id} not found; preview it again`)
   const proposal = await readProposalFile(proposalPath(id))
   if (!proposal) throw new Error(`proposal ${id} not found; preview it again`)
-  if (Date.parse(proposal.expiresAt) <= Date.now()) {
-    await drop(id)
-    throw new Error(`proposal ${id} expired; preview it again`)
-  }
   return proposal
 }
 
 /** Proposals are single-use: consumption happens before any index mutation. */
 export async function consumeProposal(id: string): Promise<void> {
-  await unlink(proposalPath(id))
+  try {
+    await unlink(proposalPath(id))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`proposal ${id} not found; preview it again`)
+    }
+    throw error
+  }
   await rm(messagePath(id), { force: true })
 }
 

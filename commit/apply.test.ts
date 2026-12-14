@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import os from "node:os"
@@ -695,7 +696,7 @@ test("forced ignored files are committed only when listed", async (t) => {
   assert.match(git(dir, "show", "--format=", "--name-only", "HEAD"), /^id_rsa$/m)
 })
 
-test("proposals expire and older previews are superseded", async (t) => {
+test("older previews are superseded and age alone does not invalidate a proposal", async (t) => {
   const { dir, home, cleanup } = setup()
   t.after(cleanup)
   baseCommit(dir)
@@ -712,12 +713,42 @@ test("proposals expire and older previews are superseded", async (t) => {
 
   const file = path.join(home, `${second.id}.json`)
   const proposal = JSON.parse(readFileSync(file, "utf8"))
+  proposal.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString()
   proposal.expiresAt = new Date(0).toISOString()
   writeFileSync(file, JSON.stringify(proposal))
-  const expired = apply(dir, second.id ?? "", "1")
-  assert.notEqual(expired.status, 0)
-  assert.match(expired.output, /expired/)
-  assert.deepEqual(subjects(dir), ["chore: base"])
+  const result = apply(dir, second.id ?? "", "1")
+  assert.equal(result.status, 0, result.output)
+  assert.deepEqual(subjects(dir), ["feat: add a", "chore: base"])
+})
+
+test("preparing sweeps abandoned proposals from other sessions", async (t) => {
+  const { dir, home, cleanup } = setup()
+  t.after(cleanup)
+  baseCommit(dir)
+  write(dir, "a", "one\n")
+
+  const recent = await prepare(dir, { message: "feat: add a", session: "recent" })
+  const abandoned = await prepare(dir, { message: "feat: add a", session: "abandoned" })
+  const file = path.join(home, `${abandoned.id}.json`)
+  const proposal = JSON.parse(readFileSync(file, "utf8"))
+  proposal.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString()
+  writeFileSync(file, JSON.stringify(proposal))
+  const staleMessage = path.join(home, `${abandoned.id}.msg`)
+  const recentMessage = path.join(home, `${recent.id}.msg`)
+  writeFileSync(staleMessage, "stale\n")
+  writeFileSync(recentMessage, "recent\n")
+  const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+  utimesSync(staleMessage, old, old)
+  const malformed = path.join(home, "malformed.json")
+  writeFileSync(malformed, JSON.stringify({ version: 1, id: "../not-an-id" }))
+
+  const next = await prepare(dir, { message: "feat: add a", session: "other" })
+  assert.equal(next.ok, true)
+  assert.equal(existsSync(file), false)
+  assert.equal(existsSync(staleMessage), false)
+  assert.equal(existsSync(malformed), false)
+  assert.equal(existsSync(path.join(home, `${recent.id}.json`)), true)
+  assert.equal(existsSync(recentMessage), true)
 })
 
 test("refuses a symlinked proposal directory", async (t) => {

@@ -34,10 +34,9 @@ import {
   writeTree,
 } from "./git.ts"
 import {
-  PROPOSAL_TTL_MS,
   newProposalId,
   supersede,
-  sweepExpired,
+  sweepAbandoned,
   writeProposal,
   type Proposal,
   type ProposalGroup,
@@ -284,7 +283,6 @@ export interface PrepareResult {
   amend?: boolean
   scope?: Proposal["scope"]
   message?: string | null
-  expiresAt?: string
   applyCommand?: string
   groups?: PrepareGroupResult[]
   possibleSecretFiles?: string[]
@@ -313,7 +311,7 @@ function shellQuote(value: string): string {
 /**
  * Bind a commit preview to the exact worktree, ref, HEAD, messages, and file
  * content it was built from. Read-only for the real index: staging happens in a
- * temporary index, and the result is a private, expiring, single-use proposal.
+ * temporary index, and the result is a private, single-use proposal.
  */
 export async function prepareCommit(input: PrepareInput): Promise<PrepareResult> {
   const amend = input.amend === true
@@ -471,12 +469,10 @@ export async function prepareCommit(input: PrepareInput): Promise<PrepareResult>
     throw new Error("the working tree or HEAD changed while preparing the preview; collect context again")
   }
   const id = newProposalId()
-  const now = Date.now()
   const proposal: Proposal = {
     version: 1,
     id,
-    createdAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + PROPOSAL_TTL_MS).toISOString(),
+    createdAt: new Date().toISOString(),
     session: input.session ?? "local",
     worktree: repo.root,
     ref: head,
@@ -489,7 +485,7 @@ export async function prepareCommit(input: PrepareInput): Promise<PrepareResult>
     possibleSecretFiles,
   }
 
-  await sweepExpired()
+  await sweepAbandoned()
   await writeProposal(proposal)
   await supersede(proposal.session, proposal.worktree, id)
 
@@ -505,7 +501,6 @@ export async function prepareCommit(input: PrepareInput): Promise<PrepareResult>
     amend,
     scope: proposal.scope,
     message: proposal.message,
-    expiresAt: proposal.expiresAt,
     applyCommand: command,
     groups: groups.map((group) => ({
       number: group.number,
