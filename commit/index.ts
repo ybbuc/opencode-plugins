@@ -9,7 +9,7 @@
 // The judgment (what to commit, how to split, the message itself) stays in the
 // skill, which setup() registers from the SKILL.md beside this file.
 
-import { readFile, stat } from "node:fs/promises"
+import { open, readFile, stat } from "node:fs/promises"
 import path from "node:path"
 import type { Plugin, Skill } from "@opencode/plugin"
 import {
@@ -23,6 +23,7 @@ import {
   diffStatBetween,
   emptyTree,
   git,
+  gitLimited,
   headState,
   indexEntries,
   nameStatusBetween,
@@ -193,12 +194,16 @@ export async function gitContext({
 
   sections.push(`== Changes vs ${baseLabel} (summary) ==\n${(await repo("diff", base, "--stat")).trimEnd()}`)
 
-  let diff = (await repo("diff", base)).trimEnd()
-  if (diff.length > MAX_DIFF_CHARS) {
-    diff =
-      `NOTE: diff is ${diff.length} chars; truncated to ${MAX_DIFF_CHARS} chars. See the summary above for every file.\n` +
-      `${diff.slice(0, MAX_DIFF_CHARS)}\n... [diff truncated] ...`
-  }
+  const limited = await gitLimited(
+    root,
+    ["--no-pager", "diff", base],
+    { readOnly: true, signal },
+    MAX_DIFF_CHARS,
+  )
+  let diff = limited.truncated
+    ? `NOTE: diff truncated to ${MAX_DIFF_CHARS} chars. See the summary above for every file.\n` +
+      `${limited.text}\n... [diff truncated] ...`
+    : limited.text.trimEnd()
   sections.push(`== Changes vs ${baseLabel} (tracked) ==\n${diff}`)
 
   const previews: string[] = []
@@ -208,9 +213,22 @@ export async function gitContext({
     const file = path.join(root, name)
     const isFile = await stat(file).then((s) => s.isFile(), () => false)
     if (!isFile) continue
-    const head = (await readFile(file)).subarray(0, UNTRACKED_PREVIEW_BYTES)
+    const handle = await open(file)
+    let prefix: Buffer
+    try {
+      const buf = Buffer.alloc(UNTRACKED_PREVIEW_BYTES)
+      let offset = 0
+      while (offset < UNTRACKED_PREVIEW_BYTES) {
+        const { bytesRead } = await handle.read(buf, offset, UNTRACKED_PREVIEW_BYTES - offset, offset)
+        if (bytesRead === 0) break
+        offset += bytesRead
+      }
+      prefix = buf.subarray(0, offset)
+    } finally {
+      await handle.close()
+    }
     // Skip binary (NUL byte) and empty files; only preview text.
-    if (head.length > 0 && !head.includes(0)) previews.push(head.toString("utf8"))
+    if (prefix.length > 0 && !prefix.includes(0)) previews.push(prefix.toString("utf8"))
   }
   if (untracked.length === 0) previews.push("(none)")
   else if (untracked.length > MAX_PREVIEWS) {
@@ -451,15 +469,22 @@ export async function prepareCommit(input: PrepareInput): Promise<PrepareResult>
       )
     }
 
-    const allIndex = await createTempIndex(repo.root, repo.index)
-    try {
-      await stage(repo.root, allIndex.indexPath, { all: true }, store.env)
-      const allTree = await writeTree(repo.root, allIndex.indexPath, store.env)
-      const allChanged = await changedPathsBetween(repo.root, baseTree, allTree, store.env)
-      const committed = new Set(groups.flatMap((group) => group.changed))
-      remainingPaths = allChanged.filter((file) => !committed.has(file))
-    } finally {
-      await allIndex.cleanup()
+    // Only the single default all-mode proposal reaches this (explicit groups are "paths"): apply
+    // sets the real index to its tree, so nothing remains — even if forced paths make it differ
+    // from a plain `add -A`, where [] is still correct.
+    if (groups.at(-1)?.mode === "all") {
+      remainingPaths = []
+    } else {
+      const allIndex = await createTempIndex(repo.root, repo.index)
+      try {
+        await stage(repo.root, allIndex.indexPath, { all: true }, store.env)
+        const allTree = await writeTree(repo.root, allIndex.indexPath, store.env)
+        const allChanged = await changedPathsBetween(repo.root, baseTree, allTree, store.env)
+        const committed = new Set(groups.flatMap((group) => group.changed))
+        remainingPaths = allChanged.filter((file) => !committed.has(file))
+      } finally {
+        await allIndex.cleanup()
+      }
     }
   } finally {
     await store.cleanup()

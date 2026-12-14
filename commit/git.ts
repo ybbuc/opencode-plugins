@@ -5,8 +5,9 @@
 // index. Staging happens in a temporary GIT_INDEX_FILE; the real index is only
 // written by apply.ts after the proposal has been re-verified.
 
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
+import { StringDecoder } from "node:string_decoder"
 import { constants } from "node:fs"
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises"
 import os from "node:os"
@@ -72,6 +73,122 @@ export async function git(cwd: string, args: string[], options: GitOptions = {})
   }
 }
 
+export interface LimitedOutput {
+  text: string
+  truncated: boolean
+}
+
+/**
+ * Like git(), but stop collecting (and kill Git) once stdout exceeds maxChars.
+ * Non-truncated text is the full stdout; truncated text is the first maxChars.
+ */
+export function gitLimited(
+  cwd: string,
+  args: string[],
+  options: GitOptions = {},
+  maxChars: number,
+): Promise<LimitedOutput> {
+  return new Promise((resolve, reject) => {
+    const decoder = new StringDecoder("utf8")
+    let text = ""
+    const stderrChunks: Buffer[] = []
+    let stderrBytes = 0
+    let settled = false
+    let child: ReturnType<typeof spawn> | undefined
+    let onAbort: (() => void) | undefined
+    const stderrText = () => Buffer.concat(stderrChunks).toString("utf8")
+    const settle = (action: () => void) => {
+      if (settled) return
+      settled = true
+      if (onAbort) options.signal?.removeEventListener("abort", onAbort)
+      action()
+    }
+    // Same shape as git(): stderr then stdout, trimmed, joined with "\n".
+    const errorFor = (stdout: string, extra?: string) => {
+      const detail = [stderrText(), stdout, extra]
+        .map((part) => part?.trim())
+        .filter(Boolean)
+        .filter((part, i, all) => all.indexOf(part) === i)
+        .join("\n")
+      return new Error(`git ${args.join(" ")} failed${detail ? `:\n${detail}` : ""}`)
+    }
+    const truncate = (value: string): LimitedOutput => {
+      if (value.length <= maxChars) return { text: value, truncated: false }
+      let cut = value.slice(0, maxChars)
+      // Do not split a surrogate pair at the cut.
+      const last = cut.charCodeAt(cut.length - 1)
+      if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1)
+      return { text: cut, truncated: true }
+    }
+    const abortReason = () => {
+      const reason = (options.signal as { reason?: unknown } | undefined)?.reason
+      return reason instanceof Error ? reason.message : typeof reason === "string" ? reason : undefined
+    }
+    // Detached: git leads its own process group, so diff/textconv helpers die with it.
+    const killProcessGroup = () => {
+      const pid = child?.pid
+      if (pid === undefined) return
+      try {
+        process.kill(-pid, "SIGTERM")
+      } catch {
+        // Best effort: the group may already be gone (ESRCH).
+      }
+    }
+
+    if (options.signal?.aborted) {
+      settle(() => reject(errorFor("", abortReason())))
+      return
+    }
+    child = spawn("git", args, { cwd, env: envFor(options), detached: true })
+    if (options.signal) {
+      onAbort = () => {
+        killProcessGroup()
+        child?.stdout?.destroy()
+        child?.stderr?.destroy()
+        settle(() => reject(errorFor(text + decoder.end(), abortReason())))
+      }
+      options.signal.addEventListener("abort", onAbort, { once: true })
+    }
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return
+      text += decoder.write(chunk)
+      if (text.length > maxChars) {
+        const result = truncate(text)
+        text = result.text
+        // Destroy both and settle now: a diff driver may hold inherited pipes open past close.
+        child?.stdout?.destroy()
+        child?.stderr?.destroy()
+        killProcessGroup()
+        settle(() => resolve(result))
+      }
+    })
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrBytes >= 64 * 1024) return
+      const piece = chunk.subarray(0, 64 * 1024 - stderrBytes)
+      stderrChunks.push(piece)
+      stderrBytes += piece.length
+    })
+    child.on("error", (error) => {
+      if (settled) return
+      killProcessGroup()
+      child?.stdout?.destroy()
+      child?.stderr?.destroy()
+      const extra = [abortReason(), error.message].filter(Boolean).join("\n") || undefined
+      settle(() => reject(errorFor(text + decoder.end(), extra)))
+    })
+    child.on("close", (code) => {
+      if (settled) return
+      const stdout = text + decoder.end()
+      if (code !== 0) {
+        settle(() => reject(errorFor(stdout)))
+        return
+      }
+      settle(() => resolve(truncate(stdout)))
+    })
+  })
+}
+
 /** Like git(), but undefined when Git exits nonzero. */
 export async function tryGit(
   cwd: string,
@@ -103,25 +220,58 @@ function absolutePath(root: string, value: string): string {
   return path.isAbsolute(value) ? value : path.resolve(root, value)
 }
 
+/** Remove Git's single trailing line terminator, preserving any "\n" inside (or ending) the value. */
+function stripFinalNewline(value: string): string {
+  return value.endsWith("\n") ? value.slice(0, -1) : value
+}
+
+/** Exactly count "\n"-terminated lines, each non-empty; extra lines mean a path contained "\n". */
+function splitExactLines(text: string, count: number): string[] | undefined {
+  if (!text.endsWith("\n") || text.split("\n").length !== count + 1) return undefined
+  const lines = text.slice(0, -1).split("\n")
+  return lines.every((line) => line.length > 0) ? lines : undefined
+}
+
 export async function openRepo(cwd: string): Promise<Repo> {
-  if ((await tryGit(cwd, ["rev-parse", "--is-inside-work-tree"], { readOnly: true }))?.trim() !== "true") {
-    throw new Error("not inside a git working tree")
-  }
-  const top = (await git(cwd, ["rev-parse", "--show-toplevel"], { readOnly: true })).trim()
+  // One call: output is "--is-inside-work-tree" then "--show-toplevel", in order.
+  // Split only at the first "\n": the top path may itself contain newlines.
+  const inside = (await tryGit(cwd, ["rev-parse", "--is-inside-work-tree", "--show-toplevel"], {
+    readOnly: true,
+  })) ?? ""
+  const firstNewline = inside.indexOf("\n")
+  const isInsideWorkTree = (firstNewline === -1 ? inside : inside.slice(0, firstNewline)).trim() === "true"
+  const top = firstNewline === -1 ? "" : stripFinalNewline(inside.slice(firstNewline + 1))
+  if (!isInsideWorkTree || !top) throw new Error("not inside a git working tree")
   const root = await realpath(top)
-  const gitDir = (await git(root, ["rev-parse", "--absolute-git-dir"], { readOnly: true })).trim()
-  const index = (await git(root, ["rev-parse", "--git-path", "index"], { readOnly: true })).trim()
-  const objects = (await git(root, ["rev-parse", "--git-path", "objects"], { readOnly: true })).trim()
+  // One call at the root, used only when it has exactly the expected 3 lines.
+  const combined = await git(
+    root,
+    ["rev-parse", "--absolute-git-dir", "--git-path", "index", "--git-path", "objects"],
+    { readOnly: true },
+  )
+  const lines = splitExactLines(combined, 3)
+  if (lines) {
+    const [gitDir, index, objects] = lines as [string, string, string]
+    return {
+      root,
+      gitDir: stripFinalNewline(gitDir),
+      index: absolutePath(root, stripFinalNewline(index)),
+      objects: absolutePath(root, stripFinalNewline(objects)),
+    }
+  }
+  const gitDir = stripFinalNewline(
+    await git(root, ["rev-parse", "--absolute-git-dir"], { readOnly: true }),
+  )
   return {
     root,
     gitDir,
-    index: absolutePath(root, index),
-    objects: absolutePath(root, objects),
+    index: await gitPath(root, "index"),
+    objects: await gitPath(root, "objects"),
   }
 }
 
 export async function gitPath(root: string, name: string): Promise<string> {
-  const value = (await git(root, ["rev-parse", "--git-path", name], { readOnly: true })).trim()
+  const value = stripFinalNewline(await git(root, ["rev-parse", "--git-path", name], { readOnly: true }))
   return path.isAbsolute(value) ? value : path.resolve(root, value)
 }
 
@@ -129,11 +279,17 @@ const IN_PROGRESS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer
 
 /** Refuse while Git has unfinished merge, rebase, cherry-pick, revert, or am state. */
 export async function assertNotInProgress(root: string): Promise<void> {
-  const found: string[] = []
-  for (const name of IN_PROGRESS) {
-    if (await exists(await gitPath(root, name))) found.push(name)
-  }
-  const unmerged = (await git(root, ["ls-files", "-u", "-z"], { readOnly: true })).split("\0").filter(Boolean)
+  // One rev-parse call prints one line per --git-path, in argument order; a
+  // path containing "\n" adds a line, so only trust an exact 6-line output.
+  const pathsOut = await git(root, ["rev-parse", ...IN_PROGRESS.flatMap((name) => ["--git-path", name])], {
+    readOnly: true,
+  })
+  const batched = splitExactLines(pathsOut, IN_PROGRESS.length)
+  const paths = batched ?? (await Promise.all(IN_PROGRESS.map((name) => gitPath(root, name))))
+  const present = await Promise.all(IN_PROGRESS.map((_, i) => exists(absolutePath(root, paths[i] as string))))
+  const found: string[] = IN_PROGRESS.filter((_, i) => present[i])
+  const unmergedOut = await git(root, ["ls-files", "-u", "-z"], { readOnly: true })
+  const unmerged = unmergedOut.split("\0").filter(Boolean)
   if (unmerged.length > 0) found.push(`${unmerged.length} unmerged path(s)`)
   if (found.length > 0) {
     throw new Error(`Git has unfinished work (${found.join(", ")}); finish or abort it first`)

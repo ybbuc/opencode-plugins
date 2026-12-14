@@ -231,10 +231,6 @@ async function prepareGroupIndex(repo: Repo, group: ProposalGroup, expectedTree:
   } finally {
     await store.cleanup()
   }
-  const installed = await stagedTree(repo)
-  if (installed !== expectedTree) {
-    throw new Error(`the installed index does not match the prepared tree for group ${group.number}`)
-  }
 }
 
 async function verifyCommit(

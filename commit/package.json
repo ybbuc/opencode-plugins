@@ -4,7 +4,7 @@
   "type": "module",
   "main": "index.ts",
   "scripts": {
-    "test": "node --test index.test.ts apply.test.ts",
+    "test": "node --test index.test.ts commits.test.ts refusals.test.ts amend.test.ts proposal.test.ts git.test.ts",
     "typecheck": "tsc"
   },
   "devDependencies": {
