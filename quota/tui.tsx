@@ -30,7 +30,7 @@ export default Plugin.define({
     const [claudeLoggedOut, setClaudeLoggedOut] = createSignal(false)
     const [now, setNow] = createSignal(Date.now())
 
-    // The terminal can reach these hosts directly, so it skips the GUI's IPC hop.
+    // The terminal can reach these hosts directly, so it skips the desktop's RPC hop.
     const load = async () => {
       try {
         const limits = (await ctx.client.experimental.usage.limits()) as unknown as { data: { go?: GoUsage } | null }

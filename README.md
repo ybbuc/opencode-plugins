@@ -71,13 +71,13 @@ opencode plugin add 'github:ybbuc/opencode-plugins#main::path:quick-links'
 opencode plugin add 'github:ybbuc/opencode-plugins#main::path:keep-going'
 ```
 
-`::path:` selects just that plugin's package. The installer adds it to your **global** OpenCode configuration, so it applies across projects. This enables the plugin's server, terminal, and Electron features where available. [Rune](#opencode-rune) loads its desktop plugins separately.
+`::path:` selects just that plugin's package. The installer adds it to your **global** OpenCode configuration, so it applies across projects. This enables the plugin's server, terminal, and [desktop](#opencode-desktop) features where available.
 
 See OpenCode's [plugin installation documentation](https://opencode.ai/v2/docs/plugins#manage) for Git URLs, version pinning, and package management.
 
 ### Local installation
 
-The Electron bundles are committed to the repository; using them does not require a build.
+The desktop plugins are plain JavaScript in each plugin's `rune/` folder; using them does not require a build.
 
 1. Clone the repository outside OpenCode's automatically discovered plugin directories:
 
@@ -112,33 +112,24 @@ Cloning downloads the collection, but only configured plugins are enabled. Each 
 
 For project-only use, put the local path in that project's `opencode.jsonc` instead. For desktop use across windows, use the global configuration shown above.
 
-### OpenCode (Rune)
+### OpenCode Desktop
 
-Rune loads native plugins separately from the terminal and Electron entries. From a checkout of this repository, copy the native folder for each plugin you want to enable. For example, on macOS:
+OpenCode Desktop builds that load Psychoscript plugin packages (tested with `0.0.0-dev-1461`) get each plugin's desktop part from the server: the package's `./gui-experimental` export points to its native Psychoscript manifest, `rune/plugin.toml`. Installing a plugin as above is enough. Approve it when the app asks, including any capabilities it requests: [Quota](#quota) and [Keep Going](#keep-going) need `server-write`, to read usage from Quota's server part and to send the continue message.
 
-```sh
-id=peak
-target="$HOME/Library/Application Support/rune-opencode/plugins/$id"
-mkdir -p "$target"
-cp -R "$id/rune/." "$target/"
-```
+If you copied a plugin's `rune/` folder into the app's `plugins` data folder with earlier versions of these instructions, remove that copy so the plugin comes only from the server.
 
-Set `id` to [peak](peak/rune), [quota](quota/rune), [quick-links](quick-links/rune), or [keep-going](keep-going/rune). On Windows the data folder is `%APPDATA%\rune-opencode`; on Linux it follows XDG. Approve the plugin when Rune asks. For a one-off launch, use `opencode-desktop --plugin-dir peak/rune`.
+The `options` in a plugin's `plugins` entry also reach its desktop part. For example, to open Quick Links with **Ctrl+Shift+O** and send a visible `Proceed.` when you press Enter on an empty prompt:
 
-For [Quota](#quota), install the server plugin on each machine that hosts sessions to see usage for providers other than OpenCode Go.
-
-Rune reads plugin defaults from `opencode.json` in its data folder. For example, merge these entries into `plugin_options` to open Quick Links with **Ctrl+Shift+O** and send a visible `Proceed.` when you press Enter on an empty prompt:
-
-```json
+```jsonc
 {
-  "plugin_options": {
-    "quick-links": { "keybind": "ctrl+shift+o" },
-    "keep-going": { "enter": true, "hidden": false, "message": "Proceed." }
-  }
+  "plugins": [
+    { "package": "{env:HOME}/opencode-plugins/quick-links", "options": { "keybind": "ctrl+shift+o" } },
+    { "package": "{env:HOME}/opencode-plugins/keep-going", "options": { "enter": true, "hidden": false, "message": "Proceed." } }
+  ]
 }
 ```
 
-[Keep Going](#keep-going) settings saved in Rune override these defaults. With Enter enabled, add text before submitting an attachment-only prompt.
+[Keep Going](#keep-going) settings saved in the app override these defaults. With Enter enabled, add text before submitting an attachment-only prompt.
 
 ## commit
 
@@ -240,17 +231,17 @@ Weekends are off-peak for both. The indicator refreshes every minute and stays h
 
 The schedules are [hard-coded](peak/peak.ts), not fetched live. Check [Ollama pricing](https://ollama.com/pricing) and [OpenCode Go](https://opencode.ai/v2/docs/console/go/) when pricing policies change.
 
-In Rune, the [native plugin](#opencode-rune) also shows the pricing phase and countdown above the composer.
+In the [desktop app](#opencode-desktop), it shows the pricing phase and countdown above the composer.
 
 ## quota
 
-Shows usage for the **currently selected provider** in the terminal prompt footer and a desktop composer pill. Percentages show **usage consumed**, not remaining allowance. Example in Electron:
+Shows usage for the **currently selected provider** in the terminal prompt footer and a desktop composer pill. Percentages show **usage consumed**, not remaining allowance. Example in the terminal:
 
 ```text
-24% · 2h 14m | 38% → 76% · 3d 4h
+24% · 2h 14m | 38% · 3d 4h
 ```
 
-The arrow is a projection of usage at the reset, not an additional quota. Desktop details include usage bars and local reset times, plus purchased Ollama credits when available.
+For Copilot, an arrow shows projected usage at the reset, for example `38% → 76% · 3d 4h`. It is a projection, not an additional quota.
 
 | Provider | Usage shown | Required OpenCode connection |
 | --- | --- | --- |
@@ -268,15 +259,15 @@ Usage refreshes on load and every **minute**. Claude backs off for the response'
 
 If nothing appears, check the selected provider, its connection, and whether the account exposes the relevant quota. Claude Agent is the exception: an expired or revoked Claude Code login shows `Logged out` rather than a blank footer. Unlimited Copilot premium quotas are not displayed. Failed refreshes keep the last successful reading, so the display can be stale. Provider usage endpoints, including GitHub's internal, ChatGPT's backend, and Claude's undocumented OAuth APIs, can change independently of this plugin.
 
-In Rune, the pill shows current usage and reset countdowns, for example `24% · 2h 14m | 38% · 3d 4h`. Click it for projections, exact reset times, and OpenCode Go's monthly usage.
+In the [desktop app](#opencode-desktop), the pill shows current usage and reset countdowns, for example `24% · 2h 14m | 38% · 3d 4h`. Click it for usage bars, projections, exact reset times, OpenCode Go's monthly usage, and purchased Ollama credits when available. The desktop part reads usage from the server part, so enable Quota on each server that hosts sessions to see providers other than OpenCode Go.
 
 ## quick-links
 
-Run `/links` or choose **Open session links** from the command palette. Type to filter the list, then press Enter to open the selected link in your default browser. In Rune, assign a shortcut in **Settings › Shortcuts** or set it in [Rune’s `plugin_options`](#opencode-rune).
+Run `/links` or choose **Open session links** from the command palette. Type to filter the list, then press Enter to open the selected link in your default browser. In the desktop app, assign a shortcut in **Settings › Shortcuts** or set `keybind` as shown below.
 
 Quick Links lists HTTP and HTTPS links from user and assistant messages, not tool output. Each destination appears once, newest first. Markdown links show their labels alongside the URL, with inline-code markers removed from labels like `rmcp`. Bare links show only the URL.
 
-No shortcut is assigned by default. For the terminal or Electron, replace the Quick Links entry in your `plugins` array with an entry like this:
+No shortcut is assigned by default. To set one, replace the Quick Links entry in your `plugins` array with an entry like this:
 
 ```jsonc
 {
@@ -291,11 +282,11 @@ Adapted from [vimtor's opencode-quick-links](https://github.com/vimtor/opencode-
 
 ## keep-going
 
-In the terminal or Electron app, press Enter with the session prompt focused and empty to continue with the same agent and model. The plugin leaves Enter alone when the prompt contains text or is in shell mode. In Electron, add text before submitting an attachment-only prompt; Keep Going checks only for text.
+In the terminal, press Enter with the session prompt focused and empty to continue with the same agent and model. The plugin leaves Enter alone when the prompt contains text or is in shell mode.
 
-In Rune, use `/keep-going` or choose **Keep going** from the command palette. In the plugin settings, change **Continue message** or **Send as a hidden message**. **Enter to continue** is off by default because Rune cannot distinguish an attachment-only draft from an empty one. See the [Rune configuration example](#opencode-rune) to set defaults.
+In the desktop app, use `/keep-going` or choose **Keep going** from the command palette. In the plugin settings, change **Continue message** or **Send as a hidden message**. **Enter to continue** is off by default because the app cannot distinguish an attachment-only draft from an empty one. See the [desktop configuration example](#opencode-desktop) to set defaults.
 
-By default, the plugin sends `Continue.` without showing it in the conversation. To send a visible `Proceed.` in the terminal or Electron, replace the Keep Going entry in your `plugins` array with:
+By default, the plugin sends `Continue.` without showing it in the conversation. To send a visible `Proceed.`, replace the Keep Going entry in your `plugins` array with:
 
 ```jsonc
 {
@@ -310,11 +301,9 @@ Adapted from [vimtor's opencode-keep-going](https://github.com/vimtor/opencode-p
 
 ## Updating and removing plugins
 
-### Rune installations
+### Desktop app
 
-After pulling the latest changes, repeat the [Rune copy step](#opencode-rune) for each installed plugin. In **Settings › Extensions › Plugins**, select **Reload** and approve the update if prompted. To remove a plugin, delete its folder from Rune's `plugins` directory and reload.
-
-Update Quota's server plugin separately on each server using the instructions below.
+The desktop app updates with the package: update or remove a plugin as below. If an update asks again for approval, for example because it requests a new capability, approve it in **Settings › Extensions › Plugins**.
 
 ### Git-package installations
 

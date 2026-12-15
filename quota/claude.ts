@@ -9,7 +9,6 @@ export type ClaudeUsage = {
   weekly?: { usedPercent: number; resetsAt: number }
 }
 
-// The GUI receives this error across IPC, so match the message rather than the class.
 export const isLoginError = (error: unknown) =>
   String(error instanceof Error ? error.message : error).includes("Claude Code login is")
 

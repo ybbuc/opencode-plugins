@@ -3,6 +3,7 @@ name = "Keep going"
 version = "0.1.0"
 contract = "1.15"
 description = "Continue the routed session with the same agent and model; /keep-going always works, and Enter on an empty prompt is opt-in"
+capabilities = ["server-write"]
 
 [[stores]]
 name = "enter"
@@ -17,7 +18,7 @@ name = "message"
 id = "enter"
 page = "plugins"
 title = "Enter to continue"
-description = "Opt in to Enter on an empty prompt; Rune cannot see composer attachments"
+description = "Opt in to Enter on an empty prompt; the app cannot see composer attachments"
 keywords = "keep going enter continue prompt opt in"
 
 [[settings_search]]

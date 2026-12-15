@@ -40,7 +40,7 @@ module.exports = plugin.defineWindow((ctx) => {
     typeof Composer.Composing === "function"
 
   if (!guarded) {
-    console.warn("keep-going: this Rune build cannot read the composer, so Enter is left alone")
+    console.warn("keep-going: this app build cannot read the composer, so Enter is left alone")
   }
 
   function canContinue() {
@@ -115,7 +115,7 @@ module.exports = plugin.defineWindow((ctx) => {
     id: "enter",
     title: "Enter to continue",
     description:
-      "Press Enter on an empty prompt to continue. Off by default because Rune cannot see composer attachments, so an attachment-only prompt would send the continue message instead. /keep-going works regardless.",
+      "Press Enter on an empty prompt to continue. Off by default because the app cannot see composer attachments, so an attachment-only prompt would send the continue message instead. /keep-going works regardless.",
     keywords: "keep going enter continue prompt opt in",
     render: (view) =>
       ui.switch({

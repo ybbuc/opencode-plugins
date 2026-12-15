@@ -1,4 +1,4 @@
-// Mirrors peak.ts, which the terminal and Electron builds load. Rune plugins cannot
+// Mirrors peak.ts, which the terminal loads. Desktop plugins cannot
 // reach files outside their folder, so rune.test.js compares the two implementations.
 const HOUR = 3_600_000
 const DAY = 86_400_000

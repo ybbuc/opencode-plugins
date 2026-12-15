@@ -4,14 +4,12 @@
   "type": "module",
   "exports": {
     "./tui": "./tui.ts",
-    "./gui-experimental": "./gui-experimental.cjs"
+    "./gui-experimental": "./rune/plugin.toml"
   },
   "peerDependencies": {
     "solid-js": ">=1.9.0"
   },
   "scripts": {
-    "build:dist": "vite build",
-    "watch": "vite build --watch",
     "test": "node --test *.test.ts rune.test.js",
     "typecheck": "tsc"
   },
@@ -19,8 +17,6 @@
     "@opencode/plugin": "2.2.1",
     "@types/node": "26.6.5",
     "solid-js": "1.9.17",
-    "typescript": "7.0.2",
-    "vite": "7.3.7",
-    "vite-plugin-solid": "2.11.10"
+    "typescript": "7.0.2"
   }
 }
