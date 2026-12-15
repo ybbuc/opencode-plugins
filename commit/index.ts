@@ -9,7 +9,7 @@
 // The judgment (what to commit, how to split, the message itself) stays in the
 // skill, which setup() registers from the SKILL.md beside this file.
 
-import { open, readFile, stat } from "node:fs/promises"
+import { open, readFile, realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import type { Plugin, Skill } from "@opencode/plugin"
 import {
@@ -140,6 +140,69 @@ export function reflow(text: string, width = 70): string {
     out.push(...wrapLine(joined, width, trimmed.startsWith("- ") ? "  " : ""))
   }
   return out.join("\n") + "\n"
+}
+
+function isInside(base: string, target: string): boolean {
+  const rel = path.relative(base, target)
+  return !(rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel))
+}
+
+function resolveError(action: string, input: string, error: unknown): Error {
+  const failure = error as NodeJS.ErrnoException
+  return new Error(`${action} directory ${input}: ${failure.code ?? "error"} ${failure.message}`)
+}
+
+/**
+ * Resolve an optional folder inside the session directory to its real path,
+ * refusing nonexistent paths, non-directories, and anything outside the base.
+ */
+export async function resolveDirectory(base: string, input?: string): Promise<string> {
+  if (input === undefined) return base
+  if (typeof input !== "string") {
+    throw new Error(`directory must be a string: ${JSON.stringify(input)}`)
+  }
+  const fail = () => new Error(`directory must be inside the session directory ${base}: ${input}`)
+  if (input === "~" || input.startsWith("~/")) {
+    throw new Error(`directory does not expand ~; use a path inside the session directory ${base}`)
+  }
+  const realBase = await realpath(base)
+  const lexical = path.resolve(realBase, input)
+  let realTarget: string
+  try {
+    realTarget = await realpath(lexical)
+  } catch (error) {
+    if (!isInside(realBase, lexical)) throw fail()
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ENOTDIR") throw new Error(`directory does not exist: ${input}`)
+    throw resolveError("cannot resolve", input, error)
+  }
+  if (!isInside(realBase, realTarget)) throw fail()
+  let info
+  try {
+    info = await stat(realTarget)
+  } catch (error) {
+    throw resolveError("cannot stat", input, error)
+  }
+  if (!info.isDirectory()) throw new Error(`not a directory: ${input}`)
+  return realTarget
+}
+
+/**
+ * Resolve an optional folder and verify the repository it opens belongs to the
+ * session: inside the session directory, or the same repo that contains it.
+ */
+export async function resolveRepoDirectory(sessionDir: string, directory?: string): Promise<string> {
+  if (directory === undefined) return sessionDir
+  const dir = await resolveDirectory(sessionDir, directory)
+  const root = (await openRepo(dir)).root
+  const realSession = await realpath(sessionDir)
+  if (isInside(realSession, root)) return dir
+  const sessionRoot = await openRepo(sessionDir).then(
+    (repo) => repo.root,
+    () => undefined,
+  )
+  if (sessionRoot !== undefined && root === sessionRoot) return dir
+  throw new Error(`repository root ${root} is outside the session directory ${realSession}: ${directory}`)
 }
 
 /**
@@ -363,7 +426,9 @@ export async function prepareCommit(input: PrepareInput): Promise<PrepareResult>
   if (!input.snapshot) throw new Error("missing snapshot from commit.context; collect context again")
   const snapshot = await worktreeSnapshotToken(repo)
   if (snapshot !== input.snapshot) {
-    throw new Error("the working tree or HEAD changed since commit.context; collect context again")
+    throw new Error(
+      `the working tree or HEAD changed since commit.context; collect context again, or context was collected for a different repository (${repo.root}); pass the same directory to context and prepare`,
+    )
   }
   const head = await headState(repo.root)
   if (amend && !head.oid) throw new Error("cannot amend: the branch has no commits yet")
@@ -555,7 +620,7 @@ const plugin = {
   id: "commit",
 
   async setup(ctx) {
-    const cwd = ctx.location.directory
+    const sessionDir = ctx.location.directory
 
     // The skill ships with the plugin, so register it from the local file.
     const skillFile = path.join(import.meta.dirname, "SKILL.md")
@@ -582,13 +647,22 @@ const plugin = {
           "Read-only git context for writing a commit: branch, recent subjects, status, diff, untracked files, secret-file warnings.",
         input: {
           type: "object",
-          properties: { amend: { type: "boolean" } },
+          properties: {
+            amend: { type: "boolean" },
+            directory: {
+              type: "string",
+              description:
+                "A folder inside the session's directory, such as a nested repository or submodule. Relative paths resolve against the session's directory. Defaults to the session's directory.",
+            },
+          },
           additionalProperties: false,
         },
         options: { namespace: "commit" },
-        execute: async (input, context) => ({
-          content: await gitContext({ ...(input as { amend?: boolean }), cwd, signal: context.signal }),
-        }),
+        execute: async (input, context) => {
+          const { directory, ...rest } = input as { amend?: boolean; directory?: string }
+          const repoDir = await resolveRepoDirectory(sessionDir, directory)
+          return { content: await gitContext({ ...rest, cwd: repoDir, signal: context.signal }) }
+        },
       })
 
       editor.add({
@@ -623,6 +697,11 @@ const plugin = {
             messageOnly: { type: "boolean" },
             force: { type: "array", items: { type: "string" } },
             snapshot: { type: "string" },
+            directory: {
+              type: "string",
+              description:
+                "A folder inside the session's directory, such as a nested repository or submodule. Relative paths resolve against the session's directory. Defaults to the session's directory.",
+            },
             groups: {
               type: "array",
               items: {
@@ -640,17 +719,21 @@ const plugin = {
           additionalProperties: false,
         },
         options: { namespace: "commit" },
-        execute: async (input, context) => ({
-          content: JSON.stringify(
-            await prepareCommit({
-              ...(input as PrepareInput),
-              cwd,
-              session: context.sessionID as string,
-            }),
-            null,
-            2,
-          ),
-        }),
+        execute: async (input, context) => {
+          const { directory, ...rest } = input as PrepareInput & { directory?: string }
+          const repoDir = await resolveRepoDirectory(sessionDir, directory)
+          return {
+            content: JSON.stringify(
+              await prepareCommit({
+                ...rest,
+                cwd: repoDir,
+                session: context.sessionID as string,
+              }),
+              null,
+              2,
+            ),
+          }
+        },
       })
     })
   },
