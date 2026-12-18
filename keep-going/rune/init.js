@@ -59,7 +59,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!enter.Get() || !Composer.Focused() || Composer.Composing()) return false
     if (typeof Composer.Picker === "function" && Composer.Picker() != null) return false
     if (!Composer.Quotable() || Composer.Text().trim() !== "") return false
-    // Contract 1.22+: also sees file and quote attachments, but not context files or in-flight uploads.
+    // Contract 1.22+: also sees file and quote attachments, but not files still uploading to a remote server.
     if (typeof Composer.IsEmpty === "function" && !Composer.IsEmpty()) return false
     return canContinue()
   }
@@ -124,7 +124,7 @@ module.exports = plugin.defineWindow((ctx) => {
     id: "enter",
     title: "Enter to continue",
     description:
-      "Press Enter on an empty prompt to continue. The app cannot see every attachment: context files and uploads in progress always, and files and quotes before plugin contract 1.22. An attachment-only prompt the app misses sends the continue message instead. /keep-going works regardless.",
+      "Press Enter on an empty prompt to continue. Builds before plugin contract 1.22 cannot see attachments, and later builds miss files still uploading to a remote server; Enter then sends the continue message instead of the attachment. /keep-going works regardless.",
     keywords: "keep going enter continue prompt",
     render: (view) =>
       ui.switch({

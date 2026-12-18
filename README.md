@@ -284,7 +284,7 @@ Adapted from [vimtor's opencode-quick-links](https://github.com/vimtor/opencode-
 
 In the terminal, press Enter with the session prompt focused and empty to continue with the same agent and model. The plugin leaves Enter alone when the prompt contains text or is in shell mode.
 
-In the desktop app, press Enter on an empty prompt, use `/keep-going`, or choose **Keep going** from the command palette. In the plugin settings, turn off **Enter to continue** or change **Continue message** or **Send as a hidden message**; set the `enter` option to `false` to turn Enter off by default. The app cannot always tell an attachment-only draft from an empty one: builds with plugin contract 1.22 report files and quotes, but not context files or uploads still in progress, and earlier builds report neither. See the [desktop configuration example](#opencode-desktop) to set defaults.
+In the desktop app, press Enter on an empty prompt, use `/keep-going`, or choose **Keep going** from the command palette. In the plugin settings, turn off **Enter to continue** or change **Continue message** or **Send as a hidden message**; set the `enter` option to `false` to turn Enter off by default. The app cannot always tell an attachment-only draft from an empty one: builds before plugin contract 1.22 cannot see attachments, and later builds miss files still uploading to a remote server. See the [desktop configuration example](#opencode-desktop) to set defaults.
 
 By default, the plugin sends `Continue.` without showing it in the conversation. To send a visible `Proceed.`, replace the Keep Going entry in your `plugins` array with:
 
