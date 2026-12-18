@@ -64,6 +64,7 @@ function mount(options = {}, overrides = {}) {
           Picker: () => composer.picker,
           Quotable: () => composer.quotable,
         }
+        if (composer.attached !== undefined) service.IsEmpty = () => composer.text === "" && !composer.attached
         for (const missing of overrides.missing || []) delete service[missing]
         return service
       }
@@ -127,12 +128,7 @@ function mount(options = {}, overrides = {}) {
   }
 }
 
-function optInEnter(h) {
-  h.render("enter").props.onChange({ checked: true })
-  return h
-}
-
-test("registers a visible slash command and a hidden opt-in Enter command", () => {
+test("registers a visible slash command and a hidden Enter command", () => {
   const h = mount()
   assert.equal(h.commands.length, 2)
   const keepGoing = h.continueCommand()
@@ -144,10 +140,12 @@ test("registers a visible slash command and a hidden opt-in Enter command", () =
   assert.equal(enter.hidden, true)
 })
 
-test("Enter is off by default while /keep-going is always available", () => {
+test("Enter is on by default and /keep-going still works when it is turned off", () => {
   const h = mount()
-  assert.equal(h.value("enter"), false)
-  assert.equal(h.render("enter").props.checked, false)
+  assert.equal(h.value("enter"), true)
+  assert.equal(h.render("enter").props.checked, true)
+  assert.equal(h.enterCommand().enabled(), true)
+  h.render("enter").props.onChange({ checked: false })
   assert.equal(h.enterCommand().enabled(), false)
   assert.equal(h.enterCommand().run(), false)
   assert.equal(h.continueCommand().enabled(), true)
@@ -227,8 +225,8 @@ test("the visible command needs a writable root session", () => {
   }
 })
 
-test("Enter sends hidden Continue. only after opting in", async () => {
-  const h = optInEnter(mount())
+test("Enter sends hidden Continue. by default", async () => {
+  const h = mount()
   assert.equal(h.enterCommand().enabled(), true)
   assert.equal(h.enterCommand().run(), true)
   await h.flush()
@@ -236,7 +234,7 @@ test("Enter sends hidden Continue. only after opting in", async () => {
   assert.equal(h.calls[0].body.resume, true)
 })
 
-test("opted-in Enter declines for text, IME, shell, pickers, focus, no session, read-only or subagents", () => {
+test("Enter declines for text, IME, shell, pickers, focus, no session, read-only or subagents", () => {
   const cases = [
     ["text", (h) => { h.composer.text = "Explain this" }],
     ["ime", (h) => { h.composer.composing = true }],
@@ -248,7 +246,7 @@ test("opted-in Enter declines for text, IME, shell, pickers, focus, no session, 
     ["subagent", (h) => { h.state.session = { id: "ses_child", serverId: "local", directory: "/tmp", parentId: "ses_a" } }],
   ]
   for (const [name, apply] of cases) {
-    const h = optInEnter(mount())
+    const h = mount()
     apply(h)
     assert.equal(h.enterCommand().enabled(), false, name)
     assert.equal(h.enterCommand().run(), false, name)
@@ -256,23 +254,30 @@ test("opted-in Enter declines for text, IME, shell, pickers, focus, no session, 
   }
 })
 
-test("the enter option defaults Enter on and the stored setting still wins", () => {
-  const h = mount({ enter: true })
-  assert.equal(h.value("enter"), true)
-  assert.equal(h.render("enter").props.checked, true)
-  assert.equal(h.enterCommand().enabled(), true)
-  h.render("enter").props.onChange({ checked: false })
+test("the enter option defaults Enter off and the stored setting still wins", () => {
+  const h = mount({ enter: false })
   assert.equal(h.value("enter"), false)
   assert.equal(h.render("enter").props.checked, false)
   assert.equal(h.enterCommand().enabled(), false)
-  for (const enter of ["true", 1, {}]) {
-    assert.equal(mount({ enter }).value("enter"), false, JSON.stringify(enter))
-  }
+  h.render("enter").props.onChange({ checked: true })
+  assert.equal(h.value("enter"), true)
+  assert.equal(h.render("enter").props.checked, true)
+  assert.equal(h.enterCommand().enabled(), true)
 })
 
-test("opted-in Enter treats a whitespace-only prompt as empty", async () => {
-  const h = optInEnter(mount())
+test("Enter treats a whitespace-only prompt as empty", async () => {
+  const h = mount()
   h.composer.text = "   "
+  assert.equal(h.enterCommand().run(), true)
+  await h.flush()
+  assert.equal(h.calls.length, 1)
+})
+
+test("Enter leaves an attachment-only prompt alone when the host reports emptiness", async () => {
+  const h = mount({}, { composer: { attached: true } })
+  assert.equal(h.enterCommand().enabled(), false)
+  assert.equal(h.enterCommand().run(), false)
+  h.composer.attached = false
   assert.equal(h.enterCommand().run(), true)
   await h.flush()
   assert.equal(h.calls.length, 1)
@@ -337,6 +342,7 @@ test("refuses an empty continue message", () => {
 })
 
 test("rejects invalid plugin options", () => {
+  assert.throws(() => mount({ enter: "true" }), { message: "opencode-keep-going enter option must be a boolean" })
   assert.throws(() => mount({ hidden: "yes" }), { message: "opencode-keep-going hidden option must be a boolean" })
   assert.throws(() => mount({ message: " " }), { message: "opencode-keep-going message option must be a non-empty string" })
 })

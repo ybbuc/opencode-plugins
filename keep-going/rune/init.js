@@ -1,8 +1,15 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 
+const DEFAULT_ENTER = true
 const DEFAULT_HIDDEN = true
 const DEFAULT_MESSAGE = "Continue."
+
+function getEnter(options) {
+  if (options.enter === undefined) return DEFAULT_ENTER
+  if (typeof options.enter !== "boolean") throw new Error("opencode-keep-going enter option must be a boolean")
+  return options.enter
+}
 
 function getHidden(options) {
   if (options.hidden === undefined) return DEFAULT_HIDDEN
@@ -27,7 +34,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const Toast = ctx.GetService("Toast")
 
   const options = (typeof App.PluginOptions === "function" && App.PluginOptions()) || {}
-  const enter = Store.Value("enter", options.enter === true)
+  const enter = Store.Value("enter", getEnter(options))
   const hidden = Store.Value("hidden", getHidden(options))
   const message = Store.Value("message", getMessage(options))
   const messageEditor = ctx.CreateEditor(message.Get())
@@ -52,6 +59,8 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!enter.Get() || !Composer.Focused() || Composer.Composing()) return false
     if (typeof Composer.Picker === "function" && Composer.Picker() != null) return false
     if (!Composer.Quotable() || Composer.Text().trim() !== "") return false
+    // Contract 1.22+: also sees file and quote attachments, but not context files or in-flight uploads.
+    if (typeof Composer.IsEmpty === "function" && !Composer.IsEmpty()) return false
     return canContinue()
   }
 
@@ -115,8 +124,8 @@ module.exports = plugin.defineWindow((ctx) => {
     id: "enter",
     title: "Enter to continue",
     description:
-      "Press Enter on an empty prompt to continue. Off by default because the app cannot see composer attachments, so an attachment-only prompt would send the continue message instead. /keep-going works regardless.",
-    keywords: "keep going enter continue prompt opt in",
+      "Press Enter on an empty prompt to continue. The app cannot see every attachment: context files and uploads in progress always, and files and quotes before plugin contract 1.22. An attachment-only prompt the app misses sends the continue message instead. /keep-going works regardless.",
+    keywords: "keep going enter continue prompt",
     render: (view) =>
       ui.switch({
         key: "keep-going-enter",

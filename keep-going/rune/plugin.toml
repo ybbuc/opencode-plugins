@@ -2,7 +2,7 @@ id = "keep-going"
 name = "Keep going"
 version = "0.1.0"
 contract = "1.15"
-description = "Continue the routed session with the same agent and model; /keep-going always works, and Enter on an empty prompt is opt-in"
+description = "Continue the routed session with the same agent and model by pressing Enter on an empty prompt or running /keep-going"
 capabilities = ["server-write"]
 
 [[stores]]
@@ -18,8 +18,8 @@ name = "message"
 id = "enter"
 page = "plugins"
 title = "Enter to continue"
-description = "Opt in to Enter on an empty prompt; the app cannot see composer attachments"
-keywords = "keep going enter continue prompt opt in"
+description = "Press Enter on an empty prompt to continue; the app cannot see every composer attachment"
+keywords = "keep going enter continue prompt"
 
 [[settings_search]]
 id = "hidden"
