@@ -157,6 +157,16 @@ The apply command requires Node.js 22.18 or later. To also require OpenCode's sh
 { "action": "shell", "resource": "*node */commit/apply.ts*", "effect": "ask" }
 ```
 
+Other agents and apps can use the same tools through `commit/cli.ts`, run from inside the repository. `check` and `prepare` take the tool's input as JSON on stdin:
+
+```sh
+node commit/cli.ts context
+node commit/cli.ts check < message.json
+node commit/cli.ts prepare < proposal.json
+node commit/cli.ts show [proposal id]
+node commit/cli.ts apply <proposal id> [group numbers...]
+```
+
 Messages use conventional-commit-style subjects, a 72-character subject limit, and body wrapping at 70 characters. See the [skill](commit/SKILL.md) and [message format](commit/references/message-format.md) for the full workflow.
 
 ## git-hook-guard

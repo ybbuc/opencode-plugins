@@ -573,6 +573,7 @@ export async function prepareCommit(input: PrepareInput): Promise<PrepareResult>
     message: messageOnly ? messages[0] ?? "" : null,
     groups,
     possibleSecretFiles,
+    remainingPaths,
   }
 
   await sweepAbandoned()

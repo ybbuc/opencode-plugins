@@ -38,6 +38,8 @@ export interface Proposal {
   message: string | null
   groups: ProposalGroup[]
   possibleSecretFiles: string[]
+  /** Changes the preview leaves uncommitted. Absent on proposals from older versions. */
+  remainingPaths?: string[]
 }
 
 function home(): string {
@@ -144,6 +146,20 @@ export async function loadProposal(id: string): Promise<Proposal> {
   const proposal = await readProposalFile(proposalPath(id))
   if (!proposal) throw new Error(`proposal ${id} not found; preview it again`)
   return proposal
+}
+
+/** The newest unused proposal for a worktree, from any session. */
+export async function latestProposal(worktree: string): Promise<Proposal | undefined> {
+  const dir = home()
+  if (!(await checkHome(dir))) return undefined
+  let latest: Proposal | undefined
+  for (const name of await readdir(dir)) {
+    if (!name.endsWith(".json")) continue
+    const proposal = await readProposalFile(path.join(dir, name))
+    if (proposal?.worktree !== worktree) continue
+    if (!latest || proposal.createdAt > latest.createdAt) latest = proposal
+  }
+  return latest
 }
 
 /** Proposals are single-use: consumption happens before any index mutation. */

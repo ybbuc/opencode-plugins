@@ -77,6 +77,7 @@ Write and create a professional, conventional-commit-style commit from the chang
 
 - `index.ts` — the plugin: `tools.commit.context` (`gitContext`), `tools.commit.check` (`reflow` + `checkMessage`), and `tools.commit.prepare` (`prepareCommit`).
 - `apply.ts` — the guarded CLI that re-verifies a proposal and creates the commits.
+- `cli.ts` — the same tools as shell commands, for agents and apps other than OpenCode.
 - `git.ts`, `proposal.ts` — shared Git plumbing and the private proposal store.
 - `references/message-format.md` — types, scope, subject, brief vs detailed.
 
